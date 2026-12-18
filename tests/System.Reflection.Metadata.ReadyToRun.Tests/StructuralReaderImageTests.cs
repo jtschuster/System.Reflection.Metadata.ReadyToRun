@@ -82,7 +82,19 @@ public sealed class StructuralReaderImageTests : IClassFixture<GenericsR2RImageF
             if (entry.FixupCellList is FixupCellListHandle fixupCellList)
             {
                 Assert.True((uint)fixupCellList < (uint)section.Size);
-                scope.Reader.GetFixupCells(section, fixupCellList);
+                IReadOnlyList<FixupCellRef> legacy = scope.Reader.GetFixupCells(section, fixupCellList);
+                FixupCellHandle[] handles = entry.GetFixupCells().ToArray();
+                Assert.Equal(legacy.Count, handles.Length);
+                for (int i = 0; i < handles.Length; i++)
+                {
+                    FixupCellRef resolved = scope.Reader.GetFixupCell(entry, handles[i]);
+                    Assert.Equal(legacy[i].TableIndex, resolved.TableIndex);
+                    Assert.Equal(legacy[i].CellIndex, resolved.CellIndex);
+                }
+            }
+            else
+            {
+                Assert.Empty(entry.GetFixupCells());
             }
             count++;
         }
@@ -342,7 +354,19 @@ public sealed class StructuralReaderImageTests : IClassFixture<GenericsR2RImageF
                 uint sectionImageOffset = (uint)reader.GetOffsetForRVA(section.RelativeVirtualAddress);
                 uint fixupImageOffset = (uint)reader.GetFixupCellListImageOffset(section, fixupCellList);
                 Assert.InRange(fixupImageOffset, sectionImageOffset, sectionImageOffset + (uint)section.Size - 1);
-                reader.GetFixupCells(section, fixupCellList);
+                IReadOnlyList<FixupCellRef> legacy = reader.GetFixupCells(section, fixupCellList);
+                FixupCellHandle[] handles = payload.GetFixupCells().ToArray();
+                Assert.Equal(legacy.Count, handles.Length);
+                for (int i = 0; i < handles.Length; i++)
+                {
+                    FixupCellRef resolved = reader.GetFixupCell(payload, handles[i]);
+                    Assert.Equal(legacy[i].TableIndex, resolved.TableIndex);
+                    Assert.Equal(legacy[i].CellIndex, resolved.CellIndex);
+                }
+            }
+            else
+            {
+                Assert.Empty(payload.GetFixupCells());
             }
             MethodSignature signature = MethodSignature.FromSignature(payload.MethodSignature);
             result.Add(new DecodedInstanceMethod(entry, entry.LowHashcode, signature, signature.ToString(), (int)payload.EntryPointIndex));
