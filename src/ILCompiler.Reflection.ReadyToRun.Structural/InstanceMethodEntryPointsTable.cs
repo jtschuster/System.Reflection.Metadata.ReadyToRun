@@ -153,7 +153,8 @@ namespace System.Reflection.Metadata.ReadyToRun
 
             (RuntimeFunctionIndex runtimeFunctionIndex, FixupCellListHandle? fixupCellList) =
                 DecodeRuntimeFunctionIdAndFixupCellList(signature.EndOffset, table.Offset, tableEndOffset);
-            return new InstanceMethodEntry(signature.Signature, runtimeFunctionIndex, fixupCellList);
+            return new InstanceMethodEntry(signature.Signature, runtimeFunctionIndex, fixupCellList,
+                new FixupCellListContext(this, table.Offset, tableEndOffset, entryOffset, fixupCellList));
         }
 
         /// <summary>
@@ -207,25 +208,81 @@ namespace System.Reflection.Metadata.ReadyToRun
             EnsureSemanticDecodingSupported(nameof(GetFixupCells));
             int sectionOffset = ValidateFixupCellListSection(section, nameof(GetFixupCells));
             int sectionEndOffset = checked(sectionOffset + section.Size);
-
             int fixupOffset = (int)GetFixupCellListImageOffset(section, fixupCellList);
 
             var fixupCells = new List<FixupCellRef>();
+            foreach (var cell in EnumerateFixupCells(fixupOffset, sectionEndOffset))
+                fixupCells.Add(cell.Cell);
+            return fixupCells;
+        }
 
-            NibbleReader nibbleReader = new NibbleReader(
-                _nativeReader,
-                fixupOffset,
-                sectionEndOffset);
-            uint curTableIndex = nibbleReader.ReadUInt();
+        /// <summary>Resolves an encoded fixup cell from a MethodDef entry to its import section and cell indices.</summary>
+        public FixupCellRef GetFixupCell(MethodDefEntry entry, FixupCellHandle handle)
+        {
+            ArgumentNullException.ThrowIfNull(entry);
+            return GetFixupCell(entry.FixupContext, handle);
+        }
+
+        /// <summary>Resolves an encoded fixup cell from an instance-method entry to its import section and cell indices.</summary>
+        public FixupCellRef GetFixupCell(InstanceMethodEntry entry, FixupCellHandle handle)
+        {
+            ArgumentNullException.ThrowIfNull(entry);
+            return GetFixupCell(entry.FixupContext, handle);
+        }
+
+        internal IEnumerable<FixupCellHandle> EnumerateFixupCellHandles(FixupCellListContext context)
+        {
+            if (context.FixupCellList is not FixupCellListHandle list)
+                yield break;
+
+            int offset = GetFixupCellListImageOffset(context.SectionOffset, context.SectionEndOffset, list);
+            foreach (var cell in EnumerateFixupCells(offset, context.SectionEndOffset))
+                yield return cell.Handle;
+        }
+
+        private FixupCellRef GetFixupCell(FixupCellListContext context, FixupCellHandle handle)
+        {
+            EnsureSemanticDecodingSupported(nameof(GetFixupCell));
+            if (!ReferenceEquals(context.Reader, this))
+                throw new ArgumentException("The entry does not belong to this reader.", "entry");
+            if (context.EntryOffset < context.SectionOffset || context.EntryOffset >= context.SectionEndOffset)
+                throw new BadImageFormatException("Fixup entry is outside its containing section.");
+            if (context.FixupCellList is not FixupCellListHandle list)
+                throw new ArgumentException("The entry does not contain a fixup list.", nameof(handle));
+            if ((uint)handle.ImageOffset < (uint)context.SectionOffset || (uint)handle.ImageOffset >= (uint)context.SectionEndOffset)
+                throw new ArgumentOutOfRangeException(nameof(handle), "The fixup-cell handle is outside its entry's section.");
+
+            int offset = GetFixupCellListImageOffset(context.SectionOffset, context.SectionEndOffset, list);
+            if ((uint)handle.ImageOffset < (uint)offset)
+                throw new ArgumentOutOfRangeException(nameof(handle), "The fixup-cell handle is before its entry's list.");
+
+            foreach (var cell in EnumerateFixupCells(offset, context.SectionEndOffset))
+            {
+                if (cell.Handle == handle)
+                    return cell.Cell;
+                if ((uint)cell.Handle.ImageOffset > (uint)handle.ImageOffset
+                    || (cell.Handle.ImageOffset == handle.ImageOffset && cell.Handle.NibbleIndex > handle.NibbleIndex))
+                    break;
+            }
+
+            throw new ArgumentException("The handle does not identify an encoded fixup cell in this entry's list.", nameof(handle));
+        }
+
+        private IEnumerable<(FixupCellHandle Handle, FixupCellRef Cell)> EnumerateFixupCells(int offset, int endOffset)
+        {
+            var nibbleReader = new NibbleReader(_nativeReader, offset, endOffset);
+            uint tableIndex = nibbleReader.ReadUInt();
 
             while (true)
             {
+                FixupCellHandle handle = GetFixupCellHandle(nibbleReader);
                 uint cellIndex = nibbleReader.ReadUInt();
 
                 while (true)
                 {
-                    fixupCells.Add(new FixupCellRef((ImportSectionIndex)curTableIndex, (ImportCellIndex)cellIndex));
+                    yield return (handle, new FixupCellRef((ImportSectionIndex)tableIndex, (ImportCellIndex)cellIndex));
 
+                    handle = GetFixupCellHandle(nibbleReader);
                     uint delta = nibbleReader.ReadUInt();
                     if (delta == 0)
                         break;
@@ -239,12 +296,16 @@ namespace System.Reflection.Metadata.ReadyToRun
                 if (tableDelta == 0)
                     break;
 
-                if (tableDelta > uint.MaxValue - curTableIndex)
+                if (tableDelta > uint.MaxValue - tableIndex)
                     throw new BadImageFormatException("Fixup-cell table index overflows UInt32.");
-                curTableIndex += tableDelta;
+                tableIndex += tableDelta;
             }
+        }
 
-            return fixupCells;
+        private static FixupCellHandle GetFixupCellHandle(NibbleReader reader)
+        {
+            (int offset, int nibbleIndex) = reader.GetPosition();
+            return new FixupCellHandle((ImageOffset)offset, nibbleIndex);
         }
 
         /// <summary>
@@ -259,7 +320,12 @@ namespace System.Reflection.Metadata.ReadyToRun
             EnsureSemanticDecodingSupported(nameof(GetFixupCellListImageOffset));
             int sectionOffset = ValidateFixupCellListSection(section, nameof(GetFixupCellListImageOffset));
             int sectionEndOffset = checked(sectionOffset + section.Size);
-            if ((uint)fixupCellList >= (uint)section.Size)
+            return (FixupCellListImageOffset)GetFixupCellListImageOffset(sectionOffset, sectionEndOffset, fixupCellList);
+        }
+
+        private int GetFixupCellListImageOffset(int sectionOffset, int sectionEndOffset, FixupCellListHandle fixupCellList)
+        {
+            if ((uint)fixupCellList >= (uint)(sectionEndOffset - sectionOffset))
                 throw new BadImageFormatException("Fixup-list reference offset is outside its section.");
 
             var parser = new NativeParser(
@@ -280,7 +346,9 @@ namespace System.Reflection.Metadata.ReadyToRun
                 fixupOffset = checked(backReferenceOffset - (int)delta);
             }
 
-            return (FixupCellListImageOffset)fixupOffset;
+            if (fixupOffset >= sectionEndOffset)
+                throw new BadImageFormatException("Fixup-cell list starts outside its containing section.");
+            return fixupOffset;
         }
 
         private int ValidateFixupCellListSection(ReadyToRunSection section, string parameterName)
@@ -322,19 +390,45 @@ namespace System.Reflection.Metadata.ReadyToRun
         public RuntimeFunctionIndex EntryPointIndex { get; }
 
         /// <summary>
-        /// Handle to the encoded fixup-list reference, relative to the InstanceMethodEntryPoints section;
-        /// resolve with <see cref="ReadyToRunReader.GetFixupCells"/>.
+        /// Handle to the encoded fixup-list reference, relative to the InstanceMethodEntryPoints section.
         /// </summary>
         public FixupCellListHandle? FixupCellList { get; }
+
+        internal FixupCellListContext FixupContext { get; }
+
+        /// <summary>Lazily enumerates handles to encoded fixup cells; resolve each with the owning reader and this entry.</summary>
+        public IEnumerable<FixupCellHandle> GetFixupCells() => FixupContext.GetFixupCells();
 
         internal InstanceMethodEntry(
             R2RSignature methodSignature,
             RuntimeFunctionIndex entryPointIndex,
-            FixupCellListHandle? fixupCellList)
+            FixupCellListHandle? fixupCellList,
+            FixupCellListContext fixupContext)
         {
             MethodSignature = methodSignature;
             EntryPointIndex = entryPointIndex;
             FixupCellList = fixupCellList;
+            FixupContext = fixupContext;
         }
+    }
+
+    internal sealed class FixupCellListContext
+    {
+        internal ReadyToRunReader Reader { get; }
+        internal int SectionOffset { get; }
+        internal int SectionEndOffset { get; }
+        internal int EntryOffset { get; }
+        internal FixupCellListHandle? FixupCellList { get; }
+
+        internal FixupCellListContext(ReadyToRunReader reader, int sectionOffset, int sectionEndOffset, int entryOffset, FixupCellListHandle? fixupCellList)
+        {
+            Reader = reader;
+            SectionOffset = sectionOffset;
+            SectionEndOffset = sectionEndOffset;
+            EntryOffset = entryOffset;
+            FixupCellList = fixupCellList;
+        }
+
+        internal IEnumerable<FixupCellHandle> GetFixupCells() => Reader.EnumerateFixupCellHandles(this);
     }
 }

@@ -106,6 +106,10 @@ namespace System.Reflection.Metadata.ReadyToRun
             return ((unsignedValue & 1) != 0 ? -signedValue : signedValue);
         }
 
+        /// <summary>The image byte and nibble index of the next unread nibble (0 = low, 1 = high).</summary>
+        internal (int Offset, int NibbleIndex) GetPosition()
+            => _nextNibble == NoNextNibble ? (_offset, 0) : (_offset - 1, 1);
+
         /// <summary>
         ///
         /// </summary>

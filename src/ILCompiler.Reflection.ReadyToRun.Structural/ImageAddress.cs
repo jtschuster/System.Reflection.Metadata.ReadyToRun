@@ -232,6 +232,33 @@ public readonly record struct FixupCellListHandle
     public override string ToString() => $"{nameof(FixupCellListHandle)} {{ Value = {_value} }}";
 }
 
+/// <summary>
+/// Image position of an encoded fixup cell's index or delta, not a decoded import-cell index.
+/// The low nibble is index 0 and the high nibble is index 1 within <see cref="ImageOffset"/>.
+/// Resolve with <see cref="ReadyToRunReader.GetFixupCell(MethodDefEntry, FixupCellHandle)"/>
+/// or <see cref="ReadyToRunReader.GetFixupCell(InstanceMethodEntry, FixupCellHandle)"/>.
+/// </summary>
+public readonly record struct FixupCellHandle
+{
+    /// <summary>File offset of the byte containing the first nibble of the encoded cell index or delta.</summary>
+    public ImageOffset ImageOffset { get; }
+
+    /// <summary>Zero-based nibble index within the byte: 0 is low, 1 is high.</summary>
+    public int NibbleIndex { get; }
+
+    /// <summary>Creates a handle for an exact image byte and nibble position.</summary>
+    public FixupCellHandle(ImageOffset imageOffset, int nibbleIndex)
+    {
+        if (nibbleIndex < 0 || nibbleIndex > 1)
+            throw new System.ArgumentOutOfRangeException(nameof(nibbleIndex));
+
+        ImageOffset = imageOffset;
+        NibbleIndex = nibbleIndex;
+    }
+
+    public override string ToString() => $"{nameof(FixupCellHandle)} {{ ImageOffset = {(uint)ImageOffset}, NibbleIndex = {NibbleIndex} }}";
+}
+
 /// <summary>Image offset of resolved nibble-encoded fixup-list data.</summary>
 public readonly record struct FixupCellListImageOffset
 {

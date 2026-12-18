@@ -31,9 +31,12 @@ namespace System.Reflection.Metadata.ReadyToRun
         /// </summary>
         public int EntryCount => Entries.Count;
 
-        internal MethodDefEntryPointsTable(NativeArrayHandle entries)
+        internal int SectionSize { get; }
+
+        internal MethodDefEntryPointsTable(NativeArrayHandle entries, int sectionSize)
         {
             Entries = entries;
+            SectionSize = sectionSize;
         }
     }
 
@@ -52,7 +55,7 @@ namespace System.Reflection.Metadata.ReadyToRun
                 throw new BadImageFormatException("MethodDefEntryPoints count exceeds the supported range.");
 
             var entries = new NativeArrayHandle(sectionOffset, (int)encodedCount);
-            return new MethodDefEntryPointsTable(entries);
+            return new MethodDefEntryPointsTable(entries, section.Size);
         }
 
         public bool TryGetMethodDefEntryPoint(MethodDefEntryPointsTable table, MethodRid methodRid, out MethodDefEntry entry)
@@ -63,7 +66,7 @@ namespace System.Reflection.Metadata.ReadyToRun
             if (rowId <= 0 || rowId > table.EntryCount)
                 throw new ArgumentOutOfRangeException(nameof(methodRid));
 
-            NativeArray methodEntryPoints = GetNativeArray(table.Entries);
+            NativeArray methodEntryPoints = GetNativeArray(table);
             int offset = 0;
             if (!methodEntryPoints.TryGetAt((uint)(rowId - 1), ref offset))
             {
@@ -71,30 +74,34 @@ namespace System.Reflection.Metadata.ReadyToRun
                 return false;
             }
 
-            entry = DecodeMethodDefEntryPoint(offset, table.Entries);
+            entry = DecodeMethodDefEntryPoint(offset, table);
             return true;
         }
 
         public IEnumerable<(MethodRid MethodRid, MethodDefEntry Entry)> EnumerateMethodDefEntryPoints(MethodDefEntryPointsTable table)
         {
             EnsureSemanticDecodingSupported(nameof(EnumerateMethodDefEntryPoints));
-            NativeArray methodEntryPoints = GetNativeArray(table.Entries);
+            ArgumentNullException.ThrowIfNull(table);
+            NativeArray methodEntryPoints = GetNativeArray(table);
             for (int rowId = 1; rowId <= table.EntryCount; rowId++)
             {
                 int offset = 0;
                 if (methodEntryPoints.TryGetAt((uint)(rowId - 1), ref offset))
-                    yield return ((MethodRid)rowId, DecodeMethodDefEntryPoint(offset, table.Entries));
+                    yield return ((MethodRid)rowId, DecodeMethodDefEntryPoint(offset, table));
             }
         }
 
-        private NativeArray GetNativeArray(NativeArrayHandle handle)
-            => new NativeArray(_nativeReader, (uint)handle.Offset, (uint)ImageEndOffset);
+        private NativeArray GetNativeArray(MethodDefEntryPointsTable table)
+            => new NativeArray(_nativeReader, (uint)table.Entries.Offset, checked((uint)(table.Entries.Offset + table.SectionSize)));
 
-        private MethodDefEntry DecodeMethodDefEntryPoint(int offset, NativeArrayHandle handle)
+        private MethodDefEntry DecodeMethodDefEntryPoint(int offset, MethodDefEntryPointsTable table)
         {
+            int sectionOffset = table.Entries.Offset;
+            int sectionEndOffset = sectionOffset + table.SectionSize;
             (RuntimeFunctionIndex runtimeFunctionIndex, FixupCellListHandle? fixupCellListHandle) =
-                DecodeRuntimeFunctionIdAndFixupCellList(offset, handle.Offset, ImageEndOffset);
-            return new MethodDefEntry(runtimeFunctionIndex, fixupCellListHandle);
+                DecodeRuntimeFunctionIdAndFixupCellList(offset, sectionOffset, sectionEndOffset);
+            return new MethodDefEntry(runtimeFunctionIndex, fixupCellListHandle,
+                new FixupCellListContext(this, sectionOffset, sectionEndOffset, offset, fixupCellListHandle));
         }
     }
 
@@ -113,15 +120,20 @@ namespace System.Reflection.Metadata.ReadyToRun
         public RuntimeFunctionIndex EntryPointIndex { get; }
 
         /// <summary>
-        /// Handle to the encoded fixup-list reference, relative to the MethodDefEntryPoints section;
-        /// resolve with <see cref="ReadyToRunReader.GetFixupCells"/>.
+        /// Handle to the encoded fixup-list reference, relative to the MethodDefEntryPoints section.
         /// </summary>
         public FixupCellListHandle? FixupCellList { get; }
 
-        internal MethodDefEntry(RuntimeFunctionIndex entryPointIndex, FixupCellListHandle? fixupCellListHandle)
+        internal FixupCellListContext FixupContext { get; }
+
+        /// <summary>Lazily enumerates handles to encoded fixup cells; resolve each with the owning reader and this entry.</summary>
+        public IEnumerable<FixupCellHandle> GetFixupCells() => FixupContext.GetFixupCells();
+
+        internal MethodDefEntry(RuntimeFunctionIndex entryPointIndex, FixupCellListHandle? fixupCellListHandle, FixupCellListContext fixupContext)
         {
             EntryPointIndex = entryPointIndex;
             FixupCellList = fixupCellListHandle;
+            FixupContext = fixupContext;
         }
     }
 
